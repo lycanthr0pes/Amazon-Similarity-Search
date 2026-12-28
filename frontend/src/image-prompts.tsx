@@ -1,5 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
-import { layout } from "./screens";
+import { layout } from "./layout";
 
 import { validPrompts, type ImagePrompts } from "./image-prompt-values";
 export { validPrompts, type ImagePrompts } from "./image-prompt-values";

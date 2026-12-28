@@ -17,7 +17,7 @@ import {
   Stepper,
   Toggle,
 } from "./components";
-import { layout } from "./screens";
+import { layout } from "./layout";
 import { SearchHeader } from "./search-chrome";
 import { ConnectedProducts } from "./ConnectedProducts";
 import { SavedConditions, ConditionGroupEditor } from "./ConnectedConditions";
@@ -105,6 +105,14 @@ export default function ConnectedApp() {
   const [modal, setModal] = useState<
     "regenerate" | "regenerate_comparisons" | "discard" | "cancel" | null
   >(null);
+  const canRegenerateComparisons =
+    view?.canRegenerateComparisons &&
+    ["comparison", "final", "failed"].includes(view.stage);
+  useEffect(() => {
+    if (modal === "regenerate_comparisons" && !canRegenerateComparisons) {
+      setModal(null);
+    }
+  }, [modal, canRegenerateComparisons]);
   const promptKey = JSON.stringify(view?.imagePrompts ?? null);
   const [prompts, setPrompts] = useState<ImagePrompts | null>(null);
   useEffect(() => {
@@ -798,7 +806,7 @@ export default function ConnectedApp() {
                             作り直す
                           </Button>
                         )}
-                      {view?.canRegenerateComparisons && (
+                      {canRegenerateComparisons && (
                         <Button
                           disabled={busy || referenceDirty || invalidPrompts}
                           onClick={() => setModal("regenerate_comparisons")}
@@ -1038,7 +1046,7 @@ export default function ConnectedApp() {
                 (modal === "regenerate" &&
                   (!view?.canRegenerate || invalidPrompts)) ||
                 (modal === "regenerate_comparisons" &&
-                  (!view?.canRegenerateComparisons ||
+                  (!canRegenerateComparisons ||
                     referenceDirty ||
                     invalidPrompts)) ||
                 (modal === "cancel" && !view?.canCancel)

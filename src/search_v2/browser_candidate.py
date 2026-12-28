@@ -443,6 +443,17 @@ def candidate_browser_steps(
         progress(1)
     selections = {}
     if review.unresolved:
+        selectable = {cid for option in review.options for cid in option.condition_ids}
+        if not selectable.issuperset(review.unresolved):
+            yield {
+                "stage": "clarification",
+                "message": "商品の仕様から選べない数値条件があります。項目名を添えて書き直してください。",
+                "canSkipImages": False,
+                "canRegenerate": False,
+                "canRegenerateComparisons": False,
+                "imagePrompts": None,
+            }
+            return
         chosen = yield {
             "stage": "attributes",
             "unresolved": list(review.unresolved),
@@ -460,12 +471,14 @@ def candidate_browser_steps(
     if progress is not None:
         progress(2)
     flow.confirm(owner_id=owner, review_sha256=review.sha256, selections=selections)
-    if not skip and image_evaluator is not None:
-        proxy, assets, encoder = image_evaluator()
-    display_proxy = thumbnail_factory() if skip and thumbnail_factory is not None else None
-    thumbnails = BrowserProductImages(display_proxy) if display_proxy is not None else None
-    if not skip:
-        thumbnails = BrowserProductImages(proxy)
+    thumbnails = None
+    if flow._candidate._batch.products:
+        if skip:
+            proxy = thumbnail_factory() if thumbnail_factory is not None else None
+        elif image_evaluator is not None:
+            proxy, assets, encoder = image_evaluator()
+        if proxy is not None:
+            thumbnails = BrowserProductImages(proxy)
     if progress is not None:
         progress(3)
     try:

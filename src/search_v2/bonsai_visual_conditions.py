@@ -16,6 +16,7 @@ from src.search_v2.visual_contrast import (
 )
 from src.search_v2.condition_language import (
     analyze_conditions,
+    clause_spans,
     interpret_clause,
     ConditionLanguageError,
 )
@@ -29,7 +30,6 @@ from src.search_v2.counterfactual_image import (
 from src.search_v2.source_constraints import (
     _ALTERNATIVE,
     _STRENGTH,
-    _clauses,
     _name_is_explicit,
     _source_facts,
 )
@@ -38,8 +38,8 @@ from src.search_v2.tokenizer import _analyze_japanese_source
 from src.search_v2.typed_requirements import DEFAULT_ATTRIBUTE_REGISTRY
 
 
-def _visual_clauses(source, structure=None, *, natural=True):
-    """Keep known nonvisual facts and an unambiguous product noun out of model choices."""
+def _visual_spans(source, structure=None, *, natural=True):
+    """Keep the normalized source offset of each complete visual candidate."""
     if natural:
         analyze_conditions(source)
     if structure is not None:
@@ -91,14 +91,13 @@ def _visual_clauses(source, structure=None, *, natural=True):
                 and presence_condition(phrase) is None
             ):
                 continue
-            candidates.append(phrase)
+            candidates.append((span.start, phrase))
         return tuple(candidates)
     analyzed = _analyze_japanese_source(source)
     clauses = tuple(
-        clause.strip()
-        for _, clause in _clauses(analyzed.text)
-        if clause.strip()
-        and (not natural or interpret_clause(clause.strip()).strength != "neutral")
+        (start, clause)
+        for start, clause in clause_spans(analyzed.text)
+        if not natural or interpret_clause(clause).strength != "neutral"
     )
     facts, _ = _source_facts(source, natural=natural)
     nonvisual = [
@@ -111,15 +110,15 @@ def _visual_clauses(source, structure=None, *, natural=True):
         )
     ]
     candidates = tuple(
-        clause
-        for clause in clauses
+        (start, clause)
+        for start, clause in clauses
         if not re.search(r"[0-9]", clause)
         and not _ALTERNATIVE.search(clause)
         and not any(quote in clause for quote in nonvisual)
     )
     products = tuple(
         clause
-        for clause in candidates
+        for _, clause in candidates
         if not (
             interpret_clause(clause).reason != "explicit_condition"
             if natural
@@ -131,7 +130,11 @@ def _visual_clauses(source, structure=None, *, natural=True):
     )
     if len(products) > 1:
         raise CandidatePreparationError("product_scope")
-    return tuple(clause for clause in candidates if clause not in products)
+    return tuple((start, clause) for start, clause in candidates if clause not in products)
+
+
+def _visual_clauses(source, structure=None, *, natural=True):
+    return tuple(phrase for _, phrase in _visual_spans(source, structure, natural=natural))
 
 
 def validate_visual_conditions(
@@ -139,8 +142,10 @@ def validate_visual_conditions(
 ) -> VisualConditionSet:
     """Recheck grounding and scope; visual plausibility still needs human review."""
     value = VisualConditionSet.model_validate(conditions)
+    spans = _visual_spans(source, structure, natural=natural)
     grounded = build_visual_condition_set(
         source_input=source,
+        clause_spans=spans if natural else (),
         drafts=tuple(
             VisualConditionDraft(
                 source_phrase=c.source_phrase,
@@ -154,7 +159,7 @@ def validate_visual_conditions(
     )
     if value != grounded:
         raise ValueError("Visual conditions belong to another source or registry")
-    clauses = _visual_clauses(source, structure, natural=natural)
+    clauses = {phrase for _, phrase in spans}
     for condition in value.conditions:
         phrase = condition.source_phrase
         # The decoder's choices and the receiving guard must agree. Preserve
@@ -188,7 +193,8 @@ def validate_visual_conditions(
 def build_visual_request(source: str, *, structure=None, contrast_resolver=None) -> bytes:
     if type(source) is not str or not 0 < len(source) <= 2000:
         raise ValueError("Invalid visual extraction source")
-    clauses = _visual_clauses(source, structure)
+    spans = _visual_spans(source, structure)
+    clauses = tuple(phrase for _, phrase in spans)
     resolver = contrast_resolver or ContrastResolver()
     local_pairs = {phrase: resolver.resolve(phrase) for phrase in clauses}
     dictionary_candidates = {
@@ -377,15 +383,10 @@ def build_visual_request(source: str, *, structure=None, contrast_resolver=None)
                                     "source_phrase": phrase,
                                     "strength": interpret_clause(phrase).strength,
                                     "target": interpret_clause(phrase).target,
-                                    "source_start": _analyze_japanese_source(source).text.index(
-                                        phrase
-                                    ),
-                                    "source_end": _analyze_japanese_source(source).text.index(
-                                        phrase
-                                    )
-                                    + len(phrase),
+                                    "source_start": start,
+                                    "source_end": start + len(phrase),
                                 }
-                                for phrase in clauses
+                                for start, phrase in spans
                             ],
                         },
                         ensure_ascii=False,
@@ -479,7 +480,9 @@ def parse_visual_response(
             for row in rows
         )
         code = "condition_binding"
-        conditions = build_visual_condition_set(source_input=source, drafts=drafts)
+        conditions = build_visual_condition_set(
+            source_input=source, drafts=drafts, clause_spans=_visual_spans(source, structure)
+        )
         conditions = validate_visual_conditions(source, conditions, structure=structure)
         if require_contrast or any("contrast" in row for row in rows):
             current = require_contrast or contrast_resolver is not None

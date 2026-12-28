@@ -1,6 +1,6 @@
 """Source-owned retrieval and reference-image prompts; no LLM or inferred names."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import re
@@ -34,6 +34,12 @@ class CandidateQueries:
     image_prompt: str
     price_strength: str = "required"
     price_quote: str | None = None
+    price_start: int = 0
+
+
+def _mask_clause(text, clause):
+    end = clause.start + len(clause.quote)
+    return text[: clause.start] + " " * len(clause.quote) + text[end:]
 
 
 def build_candidate_queries(
@@ -47,10 +53,10 @@ def build_candidate_queries(
         raise ValueError("Invalid candidate source")
     analyzed = _analyze_japanese_source(source)
     expressions = analyze_conditions(source, structure=structure) if language_profile else ()
-    neutral = [e.quote for e in expressions if e.strength == "neutral"]
+    neutral = [e for e in expressions if e.strength == "neutral"]
     remaining_source = analyzed.text
-    for quote in neutral:
-        remaining_source = remaining_source.replace(quote, " " * len(quote))
+    for expression in neutral:
+        remaining_source = _mask_clause(remaining_source, expression)
     _, metadata_quotes = title_metadata(analyzed.text)
     for quote in metadata_quotes:
         remaining_source = remaining_source.replace(quote, " " * len(quote))
@@ -58,9 +64,8 @@ def build_candidate_queries(
         visual_conditions = validate_visual_conditions(
             source, visual_conditions, structure=structure, natural=bool(language_profile)
         )
-        for condition in reversed(
-            sorted(visual_conditions.conditions, key=lambda c: c.source_start)
-        ):
+        visual_clauses = sorted(visual_conditions.conditions, key=lambda c: c.source_start)
+        for condition in visual_clauses:
             remaining_source = (
                 remaining_source[: condition.source_start]
                 + " " * (condition.source_end - condition.source_start)
@@ -95,6 +100,9 @@ def build_candidate_queries(
                 for issue in error.issues
             ]
         ) from None
+    if structure is not None:
+        # Joined, stripped fragments use local offsets; store normalized source offsets instead.
+        facts = tuple(replace(f, start=fact_positions[f.start]) for f in facts)
     if visual_conditions is not None and not language_profile:
         # Common color/material facts retain their deterministic typed evidence;
         # the LLM proposal only owns the additional visual interpretation.
@@ -102,8 +110,12 @@ def build_candidate_queries(
         facts = (*facts, *(f for f in common if f not in facts))
         uncertain |= ambiguous
     if visual_conditions is not None and language_profile:
-        common, _ = _source_facts(analyzed.text, natural=True)
-        facts = (*facts, *(f for f in common if f.key != "custom" and f not in facts))
+        # Restore typed evidence only from the masked clauses, not from the product name.
+        for condition in visual_clauses:
+            common, _ = _source_facts(condition.source_phrase, natural=True)
+            for fact in common:
+                if fact.key != "custom" and fact not in facts:
+                    facts += (replace(fact, start=condition.source_start + fact.start),)
     if uncertain:
         raise ValueError("Source relations require clarification before candidate retrieval")
     prices = [
@@ -115,28 +127,20 @@ def build_candidate_queries(
             [{"start": p.start, "end": p.end, "code": "conflicting_conditions"} for p in prices]
         )
     remainder = remaining_source
-    for price_clause in prices:
-        remainder = remainder.replace(price_clause.quote, " ")
-    for fact in facts:
-        remainder = remainder.replace(fact.quote, " ")
-    remainder = re.sub(r"[0-9]+(?:\.[0-9]+)?\s*(?:万|千)?円(?:以上|以下|以内)?", " ", remainder)
-    segments = [s.strip() for s in re.split(r"[。\n、]", remainder) if s.strip()]
-    # Do not absorb unparsed second conditions into a product name.
-    if structure is None and len(segments) != 1:
-        raise ValueError("A product phrase and supported conditions are required")
-    if structure is not None:
-        phrase = syntax_remainder(
-            source,
-            structure,
-            [f.quote for f in facts]
-            + neutral
-            + [p.quote for p in prices]
-            + list(metadata_quotes)
-            + (
-                [c.source_phrase for c in visual_conditions.conditions] if visual_conditions else []
-            ),
+    for clause in (*prices, *facts):
+        remainder = (
+            _mask_clause(remainder, clause)
+            if language_profile
+            else remainder.replace(clause.quote, " " * len(clause.quote))
         )
+    if structure is not None:
+        phrase = syntax_remainder(source, structure, masked=remainder)
     else:
+        remainder = re.sub(r"[0-9]+(?:\.[0-9]+)?\s*(?:万|千)?円(?:以上|以下|以内)?", " ", remainder)
+        segments = [s.strip() for s in re.split(r"[。\n、]", remainder) if s.strip()]
+        # Do not absorb unparsed second conditions into a product name.
+        if len(segments) != 1:
+            raise ValueError("A product phrase and supported conditions are required")
         phrase = segments[0]
     tokens = tokenize_search_text(phrase, language="ja")
     if not tokens:
@@ -168,9 +172,11 @@ def build_candidate_queries(
         {"product_name_ja": product, "required_terms_ja": terms, "typed_conditions": conditions}
     ).to_search_intent_draft()
     price_source = analyzed.text
-    for expression in expressions:
+    for expression in sorted(expressions, key=lambda e: e.start, reverse=True):
         replacement = " " if expression.strength == "neutral" else expression.target
-        price_source = price_source.replace(expression.quote, replacement)
+        price_source = (
+            price_source[: expression.start] + replacement + price_source[expression.end :]
+        )
     price = _explicit_source_price(_analyze_japanese_source(price_source))
     if price is not None:
         draft.price = price
@@ -199,6 +205,7 @@ def build_candidate_queries(
         image,
         price_strength,
         prices[0].quote if prices else None,
+        prices[0].start if prices else 0,
     )
 
 

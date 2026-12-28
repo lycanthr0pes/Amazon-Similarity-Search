@@ -496,7 +496,7 @@ class CandidateSearch:
         if image_mode not in {"on", "off"}:
             raise ValueError("Invalid preparation image mode")
         if image_mode == "off":
-            from src.search_v2.bonsai_visual_conditions import _visual_clauses
+            from src.search_v2.bonsai_visual_conditions import _visual_spans
             from src.search_v2.condition_language import interpret_clause
             from src.search_v2.counterfactual_image import (
                 VisualConditionDraft,
@@ -504,15 +504,16 @@ class CandidateSearch:
             )
 
             # Retain source-owned appearance phrases for text scoring without generating contrasts.
-            clauses = _visual_clauses(source, structure)
-            if clauses:
+            spans = _visual_spans(source, structure)
+            if spans:
                 conditions = build_visual_condition_set(
                     source_input=source,
+                    clause_spans=spans,
                     drafts=tuple(
                         VisualConditionDraft(
                             source_phrase=phrase, strength=interpret_clause(phrase).strength
                         )
-                        for phrase in clauses
+                        for _, phrase in spans
                     ),
                 )
             visual_extractor = None
@@ -625,7 +626,7 @@ class CandidateSearch:
             self._plan.model_copy(
                 update={
                     "condition_weighting": build_condition_weighting(
-                        source, self._conditions, conditions
+                        source, self._queries, self._conditions, conditions
                     ),
                 }
             )
@@ -713,7 +714,9 @@ class CandidateSearch:
         if (
             plan.condition_weighting is not None
             and plan.condition_weighting
-            != build_condition_weighting(source, instance._conditions, plan.visual_conditions)
+            != build_condition_weighting(
+                source, queries, instance._conditions, plan.visual_conditions
+            )
         ):
             raise ValueError("Saved condition positions changed")
         return instance
@@ -821,6 +824,8 @@ class CandidateSearch:
                 provider_request_id=result.provider_request_id,
                 profile=self._normalization,
             )
+            if not self._batch.products and self._batch.rejections:
+                raise ValueError("All candidate records were rejected")
             self._fields = product_fields(self._batch)
             self._specifications = discover_specifications(self._fields)
             self._review = self._build_review()
@@ -864,9 +869,10 @@ class CandidateSearch:
             ]
             if condition["label"] is not None and len(matching) == 1:
                 automatic.append((condition["condition_id"], matching[0].option_id))
-        unresolved = tuple(c["condition_id"] for c in numeric if c["label"] is None)
-        # Explicitly named conditions with no observed value remain valid requirements;
-        # their product evidence is unknown. Unnamed conditions always need selection.
+        # There is no product attribute to bind for a successful empty retrieval.
+        unresolved = tuple(
+            c["condition_id"] for c in numeric if c["label"] is None and self._batch.products
+        )
         data = dict(
             product_batch_sha256=normalized_product_batch_sha256(self._batch),
             options=tuple(options),
@@ -926,6 +932,8 @@ class CandidateSearch:
                     else condition["label"]
                 )
                 if label is None:
+                    if not self._batch.products:
+                        continue
                     raise ValueError("Unresolved numeric condition cannot be evaluated")
                 raw_unit = target["unit"]
                 target["unit"] = _unit_key(raw_unit)

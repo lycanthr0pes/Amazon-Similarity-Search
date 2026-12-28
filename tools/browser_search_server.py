@@ -1,4 +1,4 @@
-"""Serve a built React UI and one explicitly enabled local search canary."""
+"""Serve the built React UI for local search or history browsing."""
 
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -171,7 +171,6 @@ def main(*, initial_source=None):
         initial_source = validate_browser_source(initial_source)
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--offline-fixture", action="store_true")
     mode.add_argument("--run-live-api", action="store_true")
     mode.add_argument("--history-only", action="store_true")
     parser.add_argument("--history-db", type=Path, action="append", default=[])
@@ -213,13 +212,11 @@ def main(*, initial_source=None):
             server.server_close()
         return
     from src.search_v2.browser_candidate import BrowserCandidateRun
-    from tools.browser_search_runtime import live_steps, fixture_steps, CANARY_INPUT
+    from tools.browser_search_runtime import live_steps
 
     run_id = uuid4().hex
 
     def steps(source, attempt, *, image_mode="on"):
-        if args.offline_fixture:
-            return fixture_steps(source=source, image_mode=image_mode)
         return live_steps(
             args.output_dir,
             source=source,
@@ -236,18 +233,15 @@ def main(*, initial_source=None):
             run.execute,
             worker,
             initial={
-                "mode": "fixture" if args.offline_fixture else "live",
-                "input": CANARY_INPUT if initial_source is None else initial_source,
+                "mode": "live",
+                "input": initial_source or "",
                 "editable": True,
                 "historyAvailable": True,
             },
         )
         run.progress = controller.progress
-        paths = list(args.history_db)
-        if args.run_live_api:
-            paths += [args.output_dir / "history.sqlite3"] + [
-                args.output_dir / f"revision-{i}" / "history.sqlite3" for i in (1, 2)
-            ]
+        paths = [*args.history_db, args.output_dir / "history.sqlite3"]
+        paths.extend(args.output_dir / f"revision-{i}" / "history.sqlite3" for i in (1, 2))
         server = make_server(
             controller, args.static_root, port=args.port, history=BrowserHistory(paths)
         )

@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
 import { Button } from "./components";
-import { layout } from "./screens";
+import { layout } from "./layout";
 
 export function SearchHeader({
   section,

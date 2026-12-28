@@ -23,13 +23,15 @@ class ConditionWeighting(BaseModel):
         return self
 
 
-def build_condition_weighting(source, conditions, visual_conditions):
+def build_condition_weighting(source, queries, conditions, visual_conditions):
     normalized = _analyze_japanese_source(source).text
+    starts = [fact.start for fact in queries.facts]
+    if conditions and conditions[-1]["condition_id"] == "condition-price":
+        starts.append(queries.price_start)
     positions = []
-    for condition in conditions:
+    for condition, start in zip(conditions, starts, strict=True):
         quote = _analyze_japanese_source(condition["source_quote"]).text
-        start = normalized.find(quote)
-        if start < 0:
+        if not normalized.startswith(quote, start):
             raise ValueError("Condition position is not in its source")
         positions.append((condition["condition_id"], start))
     if visual_conditions:

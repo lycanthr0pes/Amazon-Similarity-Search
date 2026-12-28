@@ -1,5 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
-import { layout } from "./screens";
+import { layout } from "./layout";
 import type { SearchView } from "./connected-api";
 import {
   conditionLabels,

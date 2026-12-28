@@ -1,25 +1,18 @@
-"""Explicit live composition for one fixed browser canary; no payload logging."""
+"""Compose the explicitly enabled browser search without logging payloads."""
 
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-import base64
 import hashlib
-from io import BytesIO
 import os
 import re
 import threading
 
 from tools.bonsai_profiles import load_bonsai_config
 
-from src.search_v2.browser_candidate import (
-    BrowserImages,
-    candidate_browser_steps,
-    MAX_BROWSER_IMAGE_SETS,
-)
+from src.search_v2.browser_candidate import BrowserImages, candidate_browser_steps
 
 
-CANARY_INPUT = "マグカップ。丸みのある形。3000円以下。"
 OWNER = "local-user"
 ASSETS = Path("/home/products/models/siglip2-base-patch16-224-75de2d55")
 IMAGE_PYTHON = Path("/home/products/model-envs/mobile-sam-eval-01/bin/python")
@@ -80,7 +73,7 @@ class BrowserBonsai:
 @contextmanager
 def browser_bonsai(config):
     """Own the model during preparation; each inference has a separate timeout."""
-    from tools import bonsai_live_e2e as runtime
+    from tools import bonsai_runtime as runtime
 
     from src.search_v2.browser_search import BrowserModelBusy
 
@@ -95,9 +88,7 @@ def browser_bonsai(config):
         runtime._stop_server(process, config.port)
 
 
-def live_steps(
-    output, *, source=CANARY_INPUT, attempt=0, progress=None, batch=0, image_mode="on", run_id=None
-):
+def live_steps(output, *, source, attempt=0, progress=None, batch=0, image_mode="on", run_id=None):
     from src.search_v2.browser_search import validate_browser_source
     from src.config import CloudflareLiveSettings
     from src.search_v2.candidate_flow import CandidateSearchFlow
@@ -112,7 +103,7 @@ def live_steps(
     from src.search_v2.provisional_history_repository import SqliteProvisionalHistoryRepository
     from src.search_v2.siglip2 import verify_assets
     from src.search_v2.visual_text_scoring import LocalSiglip2MultimodalEncoder
-    from tools import backend_search_live_e2e as shared
+    from tools import search_runtime as shared
 
     source = validate_browser_source(source)
     if image_mode not in {"on", "off"}:
@@ -166,17 +157,17 @@ def live_steps(
         return settings.cloudflare_account_id, settings.cloudflare_api_token.get_secret_value()
 
     runtime = load_bonsai_config(MODEL, 18080)
-    policy, ledger = shared._policy_and_ledger()
+    policy, ledger = shared.policy_and_ledger()
     images = BrowserImages(shared.RequestsBackendImageTransport())
 
     def thumbnail_factory():
-        return shared._CountedProxy(ImageProxyService(allowed_hosts=("m.media-amazon.com",)))
+        return shared.CountedProxy(ImageProxyService(allowed_hosts=("m.media-amazon.com",)))
 
     def image_evaluator():
         return (
             thumbnail_factory(),
             ASSETS,
-            shared._CountedEncoder(LocalSiglip2MultimodalEncoder(IMAGE_PYTHON)),
+            shared.CountedEncoder(LocalSiglip2MultimodalEncoder(IMAGE_PYTHON)),
         )
 
     history = SqliteProvisionalHistoryRepository(history_root / "history.sqlite3")
@@ -243,121 +234,3 @@ def live_steps(
         thumbnail_factory=thumbnail_factory,
         progress=progress,
     )
-
-
-def fixture_steps(*, source=CANARY_INPUT, image_mode="on"):
-    """Synthetic responses only; provider and credential factories stay uncalled."""
-    from PIL import Image, ImageDraw
-
-    previews = []
-    for color, shape in (("white", "ellipse"), ("gray", "rectangle")):
-        image = Image.new("RGB", (512, 512), "#cccccc")
-        draw = ImageDraw.Draw(image)
-        getattr(draw, shape)((150, 140, 360, 370), fill=color, outline="black", width=5)
-        buffer = BytesIO()
-        image.save(buffer, format="PNG")
-        previews.append("data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode())
-    prompts = {
-        "reference": "A studio photograph of the requested product.",
-        "comparison": {"visual-condition-001": "Edit the specified shape in reference image 0."},
-    }
-    command = yield {
-        "stage": "query",
-        "canSkipImages": True,
-        "canGenerateImages": image_mode == "on",
-        "imagePrompts": prompts if image_mode == "on" else None,
-        "referenceRemaining": MAX_BROWSER_IMAGE_SETS,
-        **({"imageMode": "off", "images": []} if image_mode == "off" else {}),
-        "productName": source.split("。", 1)[0],
-        "conditionText": source.partition("。")[2],
-        "queries": [source.split("。", 1)[0]],
-        "conditions": ["丸みのある形"],
-        "conditionLabels": {"condition-price": "価格", "visual-condition-001": "丸みのある形"},
-    }
-    skip = bool(command and (command or {}).get("without_images"))
-    attempts = 0
-    while not skip:
-        attempts += 1
-        remaining = MAX_BROWSER_IMAGE_SETS - attempts
-        if attempts > MAX_BROWSER_IMAGE_SETS:
-            raise ValueError("Image limit reached")
-        if not (command or {}).get("regenerate_comparisons"):
-            prompts["reference"] = (command or {}).get("prompt", prompts["reference"])
-            command = yield {
-                "stage": "reference",
-                "images": previews[:1],
-                "selectedQuery": source.split("。", 1)[0],
-                "canSkipImages": True,
-                "imagePrompts": prompts,
-                "canRegenerate": remaining > 0,
-                "canRegenerateComparisons": False,
-                "referenceRemaining": remaining,
-            }
-            if (command or {}).get("regenerate"):
-                continue
-            skip = bool((command or {}).get("without_images"))
-            if skip:
-                break
-        prompts["comparison"].update((command or {}).get("prompts", {}))
-        command = yield {
-            "stage": "comparison",
-            "images": previews,
-            "canSkipImages": True,
-            "imagePrompts": prompts,
-            "canRegenerate": remaining > 0,
-            "canRegenerateComparisons": remaining > 0,
-            "referenceRemaining": remaining,
-        }
-        if (command or {}).get("regenerate") or (command or {}).get("regenerate_comparisons"):
-            continue
-        skip = bool((command or {}).get("without_images"))
-        if skip:
-            break
-        command = yield {"stage": "final", "canSkipImages": True}
-        if (command or {}).get("regenerate") or (command or {}).get("regenerate_comparisons"):
-            continue
-        skip = bool((command or {}).get("without_images"))
-        break
-    if skip:
-        yield {
-            "stage": "final",
-            "images": [],
-            "imageMode": "off",
-            "canSkipImages": False,
-            "selectedQuery": "マグカップ",
-        }
-    yield {
-        "stage": "complete",
-        "saved": False,
-        "canSkipImages": False,
-        **(
-            {"imageMode": "off", "sortProfile": "excluded-title-conditions-image-review-v1"}
-            if skip
-            else {"sortProfile": "excluded-title-conditions-text-image-review-v2"}
-        ),
-        "products": [
-            {
-                "title": "合成マグカップ",
-                "price": 2000,
-                "url": None,
-                "required": "一致",
-                "appearance": "画像比較は使用していません" if skip else "参考画像による外観補助",
-                "thumbnail": previews[0],
-                "scores": {
-                    "title": {"score_ja": 1.0, "score_en": 0.8, "score": 1.0},
-                    "image": None if skip else 0.75,
-                    **({"textImage": 0.85} if not skip else {}),
-                    "total": 1.0 if skip else 0.875,
-                    "conditions": [
-                        {
-                            "requirement_id": "condition-price",
-                            "strength": "required",
-                            "score_ja": 1.0,
-                            "score_en": None,
-                            "score": 1.0,
-                        }
-                    ],
-                },
-            }
-        ],
-    }

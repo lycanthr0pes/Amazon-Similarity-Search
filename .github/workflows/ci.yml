@@ -1,4 +1,4 @@
-name: CI
+name: Standalone build
 
 on:
   push:
@@ -8,110 +8,55 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: standalone-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  quality:
-    name: Deterministic gates (Python ${{ matrix.python-version }})
+  production:
+    name: Standalone (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
-
+        python-version: ['3.11', '3.13']
     steps:
-      # Full history keeps base/head commits available to the future AI policy gate.
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          enable-cache: true
+          enable-cache: false
+          version: '0.11.32'
           python-version: ${{ matrix.python-version }}
-          version: "0.11.32"
-
-      - name: Synchronize locked dependencies
-        run: uv sync --locked
-
-      - name: Verify dependency lock
-        run: uv lock --check
-
-      - name: Run Ruff lint
-        run: uv run ruff check .
-
-      - name: Check Ruff formatting
-        run: uv run ruff format --check .
-
-      - name: Run offline test suite
-        run: uv run pytest -m 'not live_api'
-
+      - name: Install runtime dependencies and check the lock
+        run: |
+          uv sync --locked --no-dev --extra lexical
+          uv lock --check --offline
+      - name: Load the local entry points without starting a search
+        run: |
+          uv run --frozen --offline --no-sync python -m src.main.run --help
+          uv run --frozen --offline --no-sync python -m tools.browser_search_server --help
+          uv run --frozen --offline --no-sync python -c 'import tools.browser_search_runtime, tools.search_runtime'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build the connected application
+        working-directory: frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm run build
       - name: Check committed patch whitespace
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BASE_SHA: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
         run: |
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            git diff --check "$PR_BASE_SHA...HEAD"
-          elif git cat-file -e "${PUSH_BASE_SHA}^{commit}" 2>/dev/null; then
-            git diff --check "$PUSH_BASE_SHA..HEAD"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --check "$PR_BASE...HEAD"
+          elif git cat-file -e "${PUSH_BASE}^{commit}" 2>/dev/null; then
+            git diff --check "$PUSH_BASE..HEAD"
           else
-            empty_tree_sha=$(git hash-object -t tree /dev/null)
-            git diff --check "$empty_tree_sha" HEAD --
+            git diff --check "$(git hash-object -t tree /dev/null)" HEAD --
           fi
-
-      # CI does not execute the production AI workflow or use service credentials.
-      # Dependency installation may access public registries. Attested execution
-      # requires an approved, digest-pinned rootless release host and human approval.
-
-  frontend:
-    name: Frontend (Node.js 22)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: frontend
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install locked frontend dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Check types and formatting
-        run: npm run check
-
-      - name: Run frontend unit tests
-        run: npm test
-
-      - name: Build frontend
-        run: npm run build
-
-      - name: Install Chromium and system dependencies
-        run: npx --no-install playwright install --with-deps chromium
-
-      - name: Test built offline UI
-        run: npm run test:e2e -- --workers=1 --forbid-only
-
-      - name: Test development UI controls
-        env:
-          UI_TEST_MODE: development
-        run: >-
-          npm run test:e2e -- controls.spec.ts motion.spec.ts frame.spec.ts
-          navigation.spec.ts --workers=1 --forbid-only

@@ -1,6 +1,6 @@
 """Compile explicit source facts into decoder constraints, without category dictionaries."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 import unicodedata
@@ -41,6 +41,7 @@ class _Fact:
     operator: str
     strength: str
     key: str = "custom"
+    start: int = field(kw_only=True, compare=False)
 
     def definition(self):
         if self.label is None:
@@ -115,7 +116,7 @@ def _legacy_source_facts(source):
                     else:
                         key = definition.attribute_key
                         target = {"value_type": "decimal", bound: number, "unit": unit}
-            facts.append(_Fact(quote, label or None, target, operator, strength, key))
+            facts.append(_Fact(quote, label or None, target, operator, strength, key, start=start))
             continue
         capability = _CAPABILITY.fullmatch(value_phrase)
         if capability and _name_is_explicit(value_phrase):
@@ -127,6 +128,7 @@ def _legacy_source_facts(source):
                     {"value_type": "boolean", "value": not bool(capability["negative"])},
                     "equals",
                     strength,
+                    start=start,
                 )
             )
         elif re.search(r"[0-9].*(以上|以下|以内)", value_phrase) and not re.search(
@@ -185,6 +187,7 @@ def _common_facts(source, custom):
                     "equals",
                     strength,
                     definition.attribute_key,
+                    start=position,
                 )
             )
         if len(values) > 1:
@@ -514,6 +517,7 @@ def _source_facts(source, *, natural=False):
                     fact.operator,
                     expression.strength,
                     fact.key,
+                    start=expression.start,
                 )
             )
         if (
@@ -533,6 +537,7 @@ def _source_facts(source, *, natural=False):
                     {"value_type": "boolean", "value": True},
                     "equals",
                     "excluded",
+                    start=expression.start,
                 )
             )
     if len(facts) > _MAX_CONDITIONS or len({f.quote for f in facts}) != len(facts):

@@ -3,7 +3,7 @@
 from pathlib import Path
 import tomllib
 
-from tools.bonsai_live_e2e import BonsaiLiveE2EConfig, BonsaiLiveE2EError
+from tools.bonsai_runtime import BonsaiConfig, BonsaiRuntimeError
 
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "bonsai-runtime.toml"
@@ -56,6 +56,6 @@ def load_bonsai_config(model_path, port, *, path=CONFIG_PATH):
                 vulkan_driver=_absolute_path(profile["vulkan_driver"]),
                 library_paths=(binary.parent, *(_absolute_path(p) for p in paths)),
             )
-        return BonsaiLiveE2EConfig(binary, model_path, port, **options)
-    except (OSError, UnicodeError, ValueError, TypeError, KeyError, BonsaiLiveE2EError):
+        return BonsaiConfig(binary, model_path, port, **options)
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, BonsaiRuntimeError):
         raise ValueError(CONFIG_ERROR) from None

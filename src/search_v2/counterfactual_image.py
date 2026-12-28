@@ -329,9 +329,13 @@ def _normalize_phrase(value: str) -> str:
     return normalized
 
 
-def _japanese_source_span(source_input: str, phrase: str) -> tuple[int, int, str] | None:
+def _japanese_source_span(
+    source_input: str, phrase: str, expected_start: int | None
+) -> tuple[int, int, str] | None:
     source = _analyze_japanese_source(source_input)
     for start_index, start in enumerate(source.morphemes):
+        if expected_start is not None and start.begin != expected_start:
+            continue
         for end in source.morphemes[start_index:]:
             surface = source.text[start.begin : end.end]
             identity = _text_identity(surface)
@@ -344,19 +348,25 @@ def _japanese_source_span(source_input: str, phrase: str) -> tuple[int, int, str
     return None
 
 
-def _ascii_source_span(source: str, phrase: str) -> tuple[int, int, str] | None:
+def _ascii_source_span(
+    source: str, phrase: str, expected_start: int | None
+) -> tuple[int, int, str] | None:
     pattern = re.compile(rf"(?<![a-z0-9_]){re.escape(phrase)}(?![a-z0-9_])")
-    match = pattern.search(source)
+    match = (
+        pattern.search(source) if expected_start is None else pattern.match(source, expected_start)
+    )
     if match is None:
         return None
     return match.start(), match.end(), source[match.start() : match.end()]
 
 
-def _source_span(source_input: str, normalized_source: str, phrase: str) -> tuple[int, int, str]:
+def _source_span(
+    source_input: str, normalized_source: str, phrase: str, expected_start: int | None
+) -> tuple[int, int, str]:
     if _JAPANESE_CHARACTER_PATTERN.search(phrase):
-        result = _japanese_source_span(source_input, phrase)
+        result = _japanese_source_span(source_input, phrase, expected_start)
     else:
-        result = _ascii_source_span(normalized_source, phrase)
+        result = _ascii_source_span(normalized_source, phrase, expected_start)
     if result is None:
         raise ValueError("visual phrase is not source grounded")
     return result
@@ -367,6 +377,7 @@ def build_visual_condition_set(
     source_input: str,
     drafts: tuple[VisualConditionDraft, ...],
     registry: AttributeRegistry = DEFAULT_ATTRIBUTE_REGISTRY,
+    clause_spans: tuple[tuple[int, str], ...] = (),
 ) -> VisualConditionSet:
     try:
         normalized_source = _normalize_source(source_input)
@@ -382,7 +393,11 @@ def build_visual_condition_set(
         for index, draft_value in enumerate(drafts, start=1):
             current = VisualConditionDraft.model_validate(draft_value)
             phrase = _normalize_phrase(current.source_phrase)
-            start, end, source_phrase = _source_span(source_input, normalized_source, phrase)
+            # Candidate clauses disambiguate repeated text, not the token boundary checks.
+            expected_start = next((pos for pos, text in clause_spans if text == phrase), None)
+            start, end, source_phrase = _source_span(
+                source_input, normalized_source, phrase, expected_start
+            )
             attribute_key: str | None = None
             if current.attribute_key is not None:
                 definition = attribute_definition(

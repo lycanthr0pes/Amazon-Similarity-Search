@@ -45,6 +45,12 @@ PROVISIONAL_HISTORY_RETENTION_DAYS = 30
 MAX_PROVISIONAL_HISTORY_PRODUCTS = 48
 MAX_PROVISIONAL_HISTORY_IMAGE_BYTES = 2 * 1024 * 1024
 _SCHEMA_VERSION = 5
+_EMPTY_IMAGE_PROFILES = {
+    "candidate-lexical-clip-v3",
+    "candidate-appearance-v1",
+    "candidate-siglip2-appearance-v1",
+    "candidate-siglip2-dual-v2",
+}
 _PAYLOAD_DOMAIN = b"amazon-explorer-provisional-history-v5\x00"
 _INVALID_INPUT_MESSAGE = "Provisional search history input is invalid"
 _CONFLICT_MESSAGE = "Provisional search history completion conflicts"
@@ -426,9 +432,21 @@ class _HistoryRankingMetadata(_StrictFrozenContract):
             ):
                 raise ValueError("Image-free history contains image evidence")
         elif (
-            not self.products
-            or len(self.reference_images) < 2
-            or any(h is None for h in hashes)
+            len(self.reference_images) < 2
+            or self.condition_set_sha256 is None
+            or self.reference_set_sha256 is None
+            or bool(self.products) != (self.runtime_sha256 is not None)
+            or (
+                not self.products
+                and (
+                    self.ranking_profile_id not in _EMPTY_IMAGE_PROFILES
+                    or self.sort_profile_id
+                    not in {
+                        "excluded-title-conditions-image-review-v1",
+                        "excluded-title-conditions-text-image-review-v2",
+                    }
+                )
+            )
             or any(p.image_component_status == "not_used" for p in self.products)
         ):
             raise ValueError("Image history requires its image evidence")

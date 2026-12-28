@@ -73,9 +73,11 @@ def validate_structure(source, structure):
     return replace(structure, original_source=source)
 
 
-def syntax_remainder(source, structure, consumed):
+def syntax_remainder(source, structure, consumed=(), *, masked=None):
     validate_structure(source, structure)
-    remaining = list(structure.source)
+    remaining = list(structure.source if masked is None else masked)
+    if len(remaining) != len(structure.source):
+        raise ValueError("Condition masking changed source offsets")
     for span in (structure.product, *structure.ignored):
         remaining[span.start : span.end] = " " * (span.end - span.start)
     text = "".join(remaining)

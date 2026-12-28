@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import { useEffect, useRef, useState } from "react";
 import { Actions, Button, Dialog, Note, ImageCard } from "./components";
-import { layout } from "./screens";
+import { layout } from "./layout";
 import { SavedConditions } from "./ConnectedConditions";
 import { ConnectedProducts } from "./ConnectedProducts";
 import { formatHistoryDate as date } from "./history-date";

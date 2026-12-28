@@ -355,11 +355,16 @@ export function parseSearchView(
         : data.stage === "complete"
           ? "products"
           : null;
+  const allowEmptyProducts =
+    requiredList === "products" &&
+    (data.imageMode === "off" ||
+      (Array.isArray(data.images) &&
+        data.images.length >= 2 &&
+        data.images.length <= 4));
   if (
     requiredList &&
     (!Array.isArray(data[requiredList]) ||
-      ((data[requiredList] as unknown[]).length === 0 &&
-        !(requiredList === "products" && data.imageMode === "off")))
+      ((data[requiredList] as unknown[]).length === 0 && !allowEmptyProducts))
   ) {
     throw new Error("Missing search content");
   }

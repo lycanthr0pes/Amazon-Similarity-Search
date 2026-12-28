@@ -71,6 +71,7 @@ class BrowserSearch:
         ):
             self._view.update(
                 stage="expired",
+                canRegenerateComparisons=False,
                 revision=self._view["revision"] + 1,
                 message="確認の期限が切れました。今回の実行は終了しています。",
             )
@@ -191,7 +192,7 @@ class BrowserSearch:
                     raise BrowserCommandError()
                 return self.snapshot()
             if "prompts" in extra and not set(command["prompts"]) <= set(
-                self._view.get("imagePrompts", {}).get("comparison", {})
+                (self._view.get("imagePrompts") or {}).get("comparison", {})
             ):
                 raise BrowserCommandError()
             if action == "cancel":

@@ -19,7 +19,7 @@ from src.search_v2.counterfactual_image import (
     visual_condition_set_sha256,
 )
 from src.search_v2.counterfactual_product_evaluator import evaluate_counterfactual_product_images
-from src.search_v2.counterfactual_reference_approval import ApprovedCounterfactualReferences
+from src.search_v2.counterfactual_reference_approval import ApprovedCounterfactualReferences, Digest
 from src.search_v2.product_evidence import normalized_product_candidate_sha256
 from src.search_v2.provisional_counterfactual import (
     ProvisionalCounterfactualBatch,
@@ -226,6 +226,26 @@ def _priority_sort_key(row, source):
     )
 
 
+_IMAGE_PROFILES = {
+    "siglip2_text_image": DUAL_PROFILE,
+    "siglip2_appearance": SIGLIP2_PROFILE_ID,
+    "appearance": APPEARANCE_PROFILE_ID,
+    "relative": PROFILE_ID,
+}
+
+
+class UnevaluatedReferences(BaseModel):
+    """Keep approval bindings without inventing scores or an encoder runtime."""
+
+    model_config = ConfigDict(
+        strict=True, frozen=True, extra="forbid", revalidate_instances="always"
+    )
+    status: Literal["no_products"]
+    condition_set_sha256: Digest
+    reference_set_sha256: Digest
+    runtime_sha256: None = None
+
+
 class CandidateVisualRanking(BaseModel):
     model_config = ConfigDict(
         strict=True, frozen=True, extra="forbid", revalidate_instances="always"
@@ -247,10 +267,11 @@ class CandidateVisualRanking(BaseModel):
         | ProvisionalCounterfactualBatch
         | RelativeImageBatch
         | AttributeImageBatch
+        | UnevaluatedReferences
     ) = Field(repr=False)
     products: tuple[CandidateVisualProduct, ...] = Field(repr=False)
     approval_receipt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    visual_evaluation_status: Literal["evaluated"] = "evaluated"
+    visual_evaluation_status: Literal["evaluated", "no_products"] = "evaluated"
     text_profile_id: Literal["candidate-text-v1", "candidate-text-bilingual-v2"] | None = None
     image_weight: Literal[0.5] | None = None
     sort_profile_id: (
@@ -277,13 +298,16 @@ class CandidateVisualRanking(BaseModel):
     def validate_bindings(self):
         source = self.source
         dual = self.profile_id == DUAL_PROFILE
-        if dual != isinstance(self.image_batch, Siglip2DualImageBatch) or dual != (
-            self.sort_profile_id == TEXT_IMAGE_SORT_PROFILE
+        empty = isinstance(self.image_batch, UnevaluatedReferences)
+        if empty != (self.visual_evaluation_status == "no_products"):
+            raise ValueError("Candidate visual evaluation status mismatch")
+        if dual != (self.sort_profile_id == TEXT_IMAGE_SORT_PROFILE) or (
+            not empty and dual != isinstance(self.image_batch, Siglip2DualImageBatch)
         ):
             raise ValueError("Candidate visual text profile mismatch")
         if any((p.visual_text is not None) != dual for p in self.products):
             raise ValueError("Candidate visual text evidence is missing or unexpected")
-        if dual:
+        if dual and not empty:
             text_rows = {
                 c.normalized_product_sha256: c for c in self.image_batch.text_batch.candidates
             }
@@ -314,6 +338,27 @@ class CandidateVisualRanking(BaseModel):
             BILINGUAL_PROFILE_ID if source.retrieval_plan.condition_terms else TEXT_PROFILE_ID
         ):
             raise ValueError("Candidate visual language profile is inconsistent")
+        if source.retrieval_plan_sha256 != _digest(source.retrieval_plan):
+            raise ValueError("Candidate result plan binding is invalid")
+        conditions = source.retrieval_plan.visual_conditions
+        if (
+            conditions is None
+            or self.image_batch.condition_set_sha256 != visual_condition_set_sha256(conditions)
+        ):
+            raise ValueError("Candidate visual conditions changed")
+        if empty:
+            if (
+                self.products
+                or source.products
+                or source.product_batch.products
+                or source.product_batch.rejections
+                or source.retrieval_plan.image_preparation == "text-only-v1"
+                or source.visual_evaluation_status != "pending"
+                or self.profile_id not in _IMAGE_PROFILES.values()
+                or self.sort_profile_id not in {SORT_PROFILE_ID, TEXT_IMAGE_SORT_PROFILE}
+            ):
+                raise ValueError("Invalid empty candidate ranking")
+            return self
         if (self.profile_id in {SIGLIP2_PROFILE_ID, DUAL_PROFILE}) != isinstance(
             self.image_batch, Siglip2AppearanceImageBatch
         ):
@@ -351,14 +396,6 @@ class CandidateVisualRanking(BaseModel):
             not isinstance(p.image, component_type) for p in self.products
         ):
             raise ValueError("Candidate image profile does not match the scoring method")
-        if source.retrieval_plan_sha256 != _digest(source.retrieval_plan):
-            raise ValueError("Candidate result plan binding is invalid")
-        conditions = source.retrieval_plan.visual_conditions
-        if (
-            conditions is None
-            or self.image_batch.condition_set_sha256 != visual_condition_set_sha256(conditions)
-        ):
-            raise ValueError("Candidate visual conditions changed")
         if attribute:
             if (self.profile_id == FEATURE_PROFILE_ID) != (
                 self.image_batch.profile_id == "attribute-image-v2"
@@ -426,12 +463,7 @@ def complete_candidate_ranking(
     region_extractor=None,
     image_score_mode="siglip2_text_image",
 ):
-    if image_score_mode not in {
-        "siglip2_text_image",
-        "siglip2_appearance",
-        "appearance",
-        "relative",
-    }:
+    if image_score_mode not in _IMAGE_PROFILES:
         raise ValueError("Invalid candidate image score mode")
     source = CandidateRanking.model_validate(source)
     approved = ApprovedCounterfactualReferences.model_validate(approved)
@@ -444,6 +476,30 @@ def complete_candidate_ranking(
         or approved.condition_set_sha256 != visual_condition_set_sha256(plan.visual_conditions)
     ):
         raise ValueError("Candidate reference binding is invalid")
+    text_profile = (
+        BILINGUAL_PROFILE_ID
+        if plan.condition_terms
+        else TEXT_PROFILE_ID
+        if source.profile_id == "candidate-confirmed-lexical-v4"
+        else None
+    )
+    if not source.products:
+        profile = _IMAGE_PROFILES[image_score_mode]
+        return CandidateVisualRanking(
+            profile_id=profile,
+            source=source,
+            visual_evaluation_status="no_products",
+            image_batch=UnevaluatedReferences(
+                status="no_products",
+                condition_set_sha256=approved.condition_set_sha256,
+                reference_set_sha256=counterfactual_reference_set_sha256(approved.reference_set),
+            ),
+            products=(),
+            image_weight=IMAGE_WEIGHT,
+            sort_profile_id=TEXT_IMAGE_SORT_PROFILE if profile == DUAL_PROFILE else SORT_PROFILE_ID,
+            text_profile_id=text_profile,
+            approval_receipt_sha256=approved.approval_receipt_sha256,
+        )
     images = evaluate_counterfactual_product_images(
         product_batch=source.product_batch,
         condition_set=plan.visual_conditions,
@@ -476,11 +532,7 @@ def complete_candidate_ranking(
     return CandidateVisualRanking(
         image_weight=IMAGE_WEIGHT,
         sort_profile_id=TEXT_IMAGE_SORT_PROFILE if texts else SORT_PROFILE_ID,
-        text_profile_id=BILINGUAL_PROFILE_ID
-        if source.retrieval_plan.condition_terms
-        else TEXT_PROFILE_ID
-        if source.profile_id == "candidate-confirmed-lexical-v4"
-        else None,
+        text_profile_id=text_profile,
         profile_id=(
             DUAL_PROFILE
             if isinstance(images, Siglip2DualImageBatch)
@@ -609,7 +661,9 @@ def candidate_history_snapshot(ranking, approved, *, source_text, completed_at):
 
 def _history_profile_digest(ranking):
     base = (
-        _digest(
+        _digest({"profile": ranking.profile_id, "status": "no_products"})
+        if isinstance(ranking.image_batch, UnevaluatedReferences)
+        else _digest(
             {
                 "base": SIGLIP2_RANKING_SHA256,
                 "text_image": ranking.image_batch.text_batch.runtime_sha256,

@@ -520,7 +520,7 @@ class CandidateSearchFlow:
                 import hashlib
                 from src.search_v2.provisional_history_repository import ProvisionalHistoryWrite
 
-                if self._image_free and proxy_service is not None:
+                if self._image_free and ranking.products and proxy_service is not None:
                     proxy_service.load_previews(row.product.image_urls for row in ranking.products)
                 preview = getattr(proxy_service, "preview", None)
                 products = tuple(

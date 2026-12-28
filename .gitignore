@@ -1,10 +1,12 @@
-# Secrets and local configuration
+# Local configuration and credentials
 .env
 .env.*
 !.env.example
 .streamlit/secrets.toml
+/.pi/
+/worklog/
 
-# Python environments and caches
+# Local dependencies, builds, editors and caches
 .venv/
 venv/
 env/
@@ -16,30 +18,13 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .pyre/
-
-# Test and coverage output
 .coverage
 .coverage.*
 htmlcov/
-
-# Build output
 build/
 dist/
 node_modules/
-frontend/test-results/
-frontend/playwright-report/
 *.egg-info/
-
-# Application-generated data
-cache/
-*.log
-tmp/
-temp/
-
-# Downloaded external documentation
-docs/API Docs _ Outscraper.html
-
-# Editors and operating systems
 .idea/
 .vscode/
 *.swp
@@ -48,11 +33,30 @@ docs/API Docs _ Outscraper.html
 .DS_Store
 Thumbs.db
 
-# Local model weights and original evaluation inputs
-/models/clip-vit-base-patch32-12b36594/
-/tests/csv/
-/tests/img/case2/case2.xlsx
-/tests/img/case3/case3.xlsx
-
-# Local retired files and inspection output
+# Never publish local search history, assets or development workspaces
+cache/
+*.log
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.gguf
+*.csv
+*.xlsx
+tmp/
+temp/
+/models/
+/model-envs/
 /bin/
+/.combined/
+/benchmarks/reports/
+/.exec220-images/
+/.exec220-judgments/
+/tests/img/
+/tests/csv/
+/docs/API Docs _ Outscraper.html
+/frontend/test-results/
+/frontend/playwright-report/
+/frontend/dist-mock/

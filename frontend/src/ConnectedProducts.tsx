@@ -2,7 +2,7 @@ import * as stylex from "@stylexjs/stylex";
 import { useState } from "react";
 import { Actions, Button, Dialog, ImageZoom } from "./components";
 import { BackToTop, ResultCount } from "./search-chrome";
-import { layout } from "./screens";
+import { layout } from "./layout";
 import { ProductName } from "./product-name";
 import { ConnectedScores } from "./ConnectedScores";
 import type { SearchView } from "./connected-api";
